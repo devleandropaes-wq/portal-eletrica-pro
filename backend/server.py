@@ -250,7 +250,54 @@ async def toggle_status(user_id: str, admin: dict = Depends(require_admin)):
     new_status = "blocked" if u.get("status") == "active" else "active"
     await db.users.update_one({"_id": u["_id"]}, {"$set": {"status": new_status}})
     return user_out(await db.users.find_one({"_id": u["_id"]}))
+class UserUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1)
+    email: Optional[EmailStr] = None
+    password: Optional[str] = Field(default=None, min_length=6)
+    role: Optional[Literal["admin", "client"]] = None
+    credits: Optional[int] = Field(default=None, ge=0, le=24)
 
+
+@api.put("/admin/users/{user_id}")
+async def update_user(user_id: str, body: UserUpdate, _: dict = Depends(require_admin)):
+    u = await db.users.find_one({"_id": oid(user_id)})
+    if not u:
+        raise HTTPException(404, "Usuário não encontrado")
+
+    upd: dict[str, Any] = {}
+
+    if body.name is not None:
+        upd["name"] = body.name.strip()
+
+    if body.email is not None:
+        email = body.email.lower().strip()
+        existing = await db.users.find_one({"email": email, "_id": {"$ne": u["_id"]}})
+        if existing:
+            raise HTTPException(400, "E-mail já cadastrado")
+        upd["email"] = email
+
+    if body.password:
+        upd["password_hash"] = hash_password(body.password)
+
+    if body.role is not None:
+        upd["role"] = body.role
+
+    if body.credits is not None:
+        upd["credits"] = body.credits
+        if upd.get("role", u.get("role")) == "admin":
+            upd["expires_at"] = None
+        elif body.credits > 0:
+            exp = parse_dt(u.get("expires_at"))
+            base = exp if exp and exp > now_utc() else now_utc()
+            upd["expires_at"] = (base + timedelta(days=30 * body.credits)).isoformat()
+        else:
+            upd["expires_at"] = None
+
+    if upd:
+        await db.users.update_one({"_id": u["_id"]}, {"$set": upd})
+
+    updated = await db.users.find_one({"_id": u["_id"]})
+    return user_out(updated)
 
 # ---------- Projects ----------
 ProjectType = Literal["comandos", "qdc", "nbr"]
